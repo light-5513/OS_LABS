@@ -1,89 +1,61 @@
-// Standard Input/Output library for printf
-#include <stdio.h>
-// Standard Library for memory allocation (malloc, free)
-#include <stdlib.h>
-// POSIX Threads library to create and manage threads
-#include <pthread.h>
-// Semaphore library to use sem_t, sem_wait, sem_post
-#include <semaphore.h>
-// POSIX OS API for the sleep() function
-#include <unistd.h>
+//a technique that manages concurent execution of processes using a simple integer value
 
-// Define the maximum number of simultaneous ports allowed
-#define MAX_PORTS 3
-// Define the number of threads (processes) trying to use a port
-#define NUM_THREADS 5
+#include <stdio.h>      // Standard I/O for printf
+#include <pthread.h>    // POSIX threads library for multi-threading
+#include <semaphore.h>  // Semaphore library for synchronization
+#include <unistd.h>     // Sleep library to simulate work timing
 
-// Declare a global counting semaphore variable.
-// This acts as a counter for how many ports are currently available.
-sem_t port_semaphore;
+#define MAX_PORTS 3     // Defining the system limit: only 3 ports can be open at once
 
-// This is the function that each thread will execute
-void* process_thread(void* arg) {
-    // Cast the void pointer argument back to an integer to get the thread ID
-    int thread_id = *((int*)arg);
+sem_t port_limit;       // Declaring a semaphore object to track available "tokens" (ports)
 
-    printf("[Thread %d] Requesting to open a port...\n", thread_id);
-    
-    // sem_wait() DECREMENTS the semaphore counter.
-    // If the counter is greater than 0, it decrements it and proceeds immediately.
-    // If the counter is 0 (all ports are taken), the thread BLOCKS (waits) here 
-    // until another thread calls sem_post() to increment the counter.
-    sem_wait(&port_semaphore); 
-    
-    // CRITICAL SECTION STARTS HERE
-    // The thread has successfully claimed a port.
-    printf("[Thread %d] OPENED a port. Performing network tasks...\n", thread_id);
-    
-    // Simulate the thread doing work on the port for 2 seconds
-    sleep(2); 
-    
-    printf("[Thread %d] Finished. CLOSING the port.\n", thread_id);
-    // CRITICAL SECTION ENDS HERE
-    
-    // sem_post() INCREMENTS the semaphore counter.
-    // This indicates that the thread is done and has released the port.
-    // If there are other threads blocked at sem_wait(), the OS will wake one up.
-    sem_post(&port_semaphore); 
-    
-    // Free the dynamically allocated memory for the thread ID to prevent memory leaks
-    free(arg);
-    
-    // Thread exits
+void* access_port(void* arg) {
+    int id = *(int*)arg; // Extracting the unique thread number from the void pointer
+
+    printf("Thread %d: Requesting a port...\n", id);
+
+    /* sem_wait: The OS checks the semaphore value.
+       If value > 0: It decrements the value (takes a port) and continues.
+       If value == 0: The OS puts this thread to 'sleep' in a queue until a port opens.
+    */
+    sem_wait(&port_limit); 
+
+    // --- CRITICAL SECTION START ---
+    printf("Thread %d: [SUCCESS] Port OPENED. Ports in use: (Someone is working...)\n", id);
+    sleep(2); // The thread "holds" the port for 2 seconds to simulate data transfer
+    // --- CRITICAL SECTION END ---
+
+    printf("Thread %d: [RELEASE] Port CLOSED. Signaling OS...\n", id);
+
+    /* sem_post: Increments the semaphore value. 
+       This effectively "returns" the port to the pool and wakes up the next thread in line.
+    */
+    sem_post(&port_limit); 
+
     return NULL;
 }
 
 int main() {
-    // Array to hold the thread identifiers
-    pthread_t threads[NUM_THREADS];
-    
-    // Initialize the semaphore.
-    // Argument 1: Pointer to the semaphore variable
-    // Argument 2: 0 means the semaphore is shared between threads of THIS process 
-    //             (non-zero means shared between different processes)
-    // Argument 3: The initial value of the semaphore (3 ports available)
-    sem_init(&port_semaphore, 0, MAX_PORTS);
+    pthread_t threads[6]; // We will create 6 threads to fight for only 3 ports
+    int ids[6];           // Array to store unique IDs so threads don't share memory for their ID
 
-    // Loop to create our threads
-    for (int i = 0; i < NUM_THREADS; i++) {
-        // Dynamically allocate memory for the thread ID so each thread gets a unique pointer
-        int* id = malloc(sizeof(int));
-        *id = i + 1; // Assign ID from 1 to 5
-        
-        // Create the thread, passing process_thread as the function and 'id' as the argument
-        pthread_create(&threads[i], NULL, process_thread, id);
+    /* sem_init params: 
+       1. Address of semaphore
+       2. 0 (shared between threads of this process only)
+       3. 3 (The starting count/number of available ports)
+    */
+    sem_init(&port_limit, 0, MAX_PORTS);
+
+    for (int i = 0; i < 6; i++) {
+        ids[i] = i + 1; // Assign ID 1, 2, 3...
+        // Create thread, point it to access_port function, and pass the ID address
+        pthread_create(&threads[i], NULL, access_port, &ids[i]);
     }
 
-    // Loop to wait for all threads to finish their execution
-    for (int i = 0; i < NUM_THREADS; i++) {
-        // pthread_join blocks the main thread until the specified thread completes
-        pthread_join(threads[i], NULL);
+    for (int i = 0; i < 6; i++) {
+        pthread_join(threads[i], NULL); // Wait for every thread to finish before closing the program
     }
 
-    // Destroy the semaphore to free up system resources since we are done with it
-    sem_destroy(&port_semaphore);
-    
-    printf("All threads completed.\n");
-    
+    sem_destroy(&port_limit); // Free the semaphore memory from the OS
     return 0;
 }
